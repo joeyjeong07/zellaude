@@ -12,11 +12,13 @@ import re
 import select
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
 import termios
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ZELLIJ = shutil.which("zellij")
@@ -36,6 +38,7 @@ def zellij_cache_dir():
 
 
 SESSION_INFO_DIR = zellij_cache_dir() / "contract_version_1" / "session_info"
+PERMISSION_CACHE = zellij_cache_dir() / "permissions.kdl"
 # Inside a pane these would point every command at that pane's session and block attaching.
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ("ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID")}
 
@@ -94,6 +97,22 @@ class TemporaryClient:
                 os.waitpid(self.pid, 0)
                 return
             time.sleep(0.1)
+
+
+@contextmanager
+def permission_cache_read_only():
+    """Leaves the cache owner-writable afterwards; no-op when Zellij has no permission cache yet."""
+    if not PERMISSION_CACHE.exists():
+        yield
+        return
+    original_mode = stat.S_IMODE(PERMISSION_CACHE.stat().st_mode)
+    # Zellij 0.44.3 still grants a cached permission when it cannot rewrite the cache.
+    PERMISSION_CACHE.chmod(original_mode & ~stat.S_IWUSR)
+    try:
+        yield
+    finally:
+        # Fixes a cache that a killed run left read-only.
+        PERMISSION_CACHE.chmod(original_mode | stat.S_IWUSR)
 
 
 def wait_draining(clients, seconds):
@@ -162,4 +181,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    with permission_cache_read_only():
+        main()
